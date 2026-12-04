@@ -160,7 +160,14 @@ make desktop     # macOS harness — phone-sized tray, simulated shake
 make ios         # build and install on the iPhone
 make android     # build and install on the Android phone
 make gif         # render a scripted roll to an animated GIF
+make release VERSION=x.y.z   # CHANGELOG.md + pubspec version, commit, tag, push
 ```
+
+Each change gets a line in `CHANGELOG.md`, under Unreleased, in the commit that
+makes it. `make release` turns Unreleased into the version's section, sets the
+pubspec version with the next build number, and tags it; `make ipa` and
+`make upload` then ship that build. hippoherd.com shows the changelog under
+"What's changed", in the slot this site's page leaves for it above the footer.
 
 The app opens on the dice you are about to throw: add up to ten, give each one a
 colour and a number of sides, then **Roll**. In the tray, **Throw** puts them
