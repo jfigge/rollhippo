@@ -81,7 +81,7 @@ PLAY_PACKAGE ?= com.rollhippo.rollhippo
 PLAY_TRACK   ?= internal
 
 .DEFAULT_GOAL := help
-.PHONY: help all ci format format-check analyze test desktop ios android ipa upload keystore aab play-upload gif filmstrip picker cards hippo poker tutorial screenshots screenshots-65 screenshots-play site icon clean
+.PHONY: help all ci format format-check analyze test desktop ios android ipa upload keystore aab play-upload gif filmstrip picker cards hippo poker tutorial screenshots screenshots-65 screenshots-play site icon clean release
 
 help:  ## Show this help
 	@# firstword, not the whole list: `-include release.env` puts that file
@@ -267,8 +267,81 @@ site:  ## Copy the site into hippoherd's Roll Hippo page
 	@# --exclude .DS_Store because Finder leaves one in any directory it has
 	@# been asked to show, and it would otherwise be published and committed.
 	rsync -a --delete --exclude .DS_Store website/ "$(HERD)/website/rollhippo/"
+	@# hippoherd fills the page's changelog and previous/next slots (the
+	@# <!-- herd:… --> comments above its <footer>) from its own data; run its
+	@# generator so the copy there is complete before it is committed.
+	cd "$(HERD)" && node scripts/build-site.mjs >/dev/null
 	@echo "→ $(HERD)/website/rollhippo/"
 	@echo "  Commit and push there; the Pages workflow deploys it."
+
+# A release: CHANGELOG.md's Unreleased section becomes the version's
+# (scripts/changelog.sh, the herd's stamper — the same file as in
+# jfigge/hippoherd), src/pubspec.yaml takes the version with its build number one
+# higher, and the two are committed as "Release vx.y.z", tagged and pushed.
+# The version must be above the current one, or equal to it while that has
+# never been tagged (the first release of what the pubspec already names).
+# hippoherd.com reads CHANGELOG.md for Roll Hippo's "What's changed" on its next
+# deploy. YES=1 skips the question.
+MAIN_BRANCH ?= main
+
+release:  ## Release VERSION=x.y.z: stamp CHANGELOG.md, set the pubspec version, commit, tag, push
+	@set -e; \
+	NEW="$(VERSION)"; \
+	if ! printf '%s' "$$NEW" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$$'; then \
+		echo "Usage: make release VERSION=x.y.z   (got '$$NEW')"; exit 1; \
+	fi; \
+	CUR=$$(sed -n 's/^version: *//p' src/pubspec.yaml); \
+	CURRENT=$${CUR%%+*}; BUILD=$${CUR#*+}; \
+	[ "$$BUILD" != "$$CUR" ] || BUILD=0; \
+	if git rev-parse -q --verify "refs/tags/v$$CURRENT" >/dev/null; then MIN=1; else MIN=0; fi; \
+	if ! awk -v a="$$CURRENT" -v b="$$NEW" -v min="$$MIN" 'BEGIN { split(a, x, "."); split(b, y, "."); \
+		for (i = 1; i <= 3; i++) { if (y[i] + 0 > x[i] + 0) exit 0; if (y[i] + 0 < x[i] + 0) exit 1 } exit (min ? 1 : 0) }'; then \
+		echo "$$NEW is not above the current version, $$CURRENT."; exit 1; \
+	fi; \
+	BRANCH=$$(git rev-parse --abbrev-ref HEAD); \
+	if [ "$$BRANCH" != "$(MAIN_BRANCH)" ]; then \
+		echo "Releases are cut from $(MAIN_BRANCH); this is $$BRANCH."; exit 1; \
+	fi; \
+	if [ -n "$$(git status --porcelain --untracked-files=no)" ]; then \
+		echo "Uncommitted changes: commit or stash them first."; git status --short --untracked-files=no; exit 1; \
+	fi; \
+	sh scripts/changelog.sh pending; \
+	if grep -Eq "^## $$NEW( |$$)" CHANGELOG.md; then \
+		echo "CHANGELOG.md already has a $$NEW section: that version is out."; exit 1; \
+	fi; \
+	echo "Fetching origin…"; \
+	git fetch --quiet --tags origin; \
+	if git rev-parse -q --verify "refs/tags/v$$NEW" >/dev/null; then \
+		echo "Tag v$$NEW already exists."; exit 1; \
+	fi; \
+	if ! git merge-base --is-ancestor "origin/$(MAIN_BRANCH)" HEAD; then \
+		echo "$(MAIN_BRANCH) is behind origin (or has diverged): pull first."; exit 1; \
+	fi; \
+	NEXT="$$NEW+$$((BUILD + 1))"; \
+	echo ""; \
+	echo "  Roll Hippo $$CUR → $$NEXT"; \
+	echo "  ci, stamp CHANGELOG.md, set src/pubspec.yaml, commit \"Release v$$NEW\","; \
+	echo "  tag v$$NEW, push $(MAIN_BRANCH) and the tag."; \
+	echo ""; \
+	if [ "$(YES)" != "1" ]; then \
+		printf "Release v$$NEW? [y/N] "; read ans; \
+		case "$$ans" in y|Y|yes|YES) ;; *) echo "Not released."; exit 1 ;; esac; \
+	fi; \
+	$(MAKE) -s ci || { echo "Checks failed: nothing was changed."; exit 1; }; \
+	sh scripts/changelog.sh release "$$NEW"; \
+	sed "s/^version: .*/version: $$NEXT/" src/pubspec.yaml > src/pubspec.yaml.tmp && mv src/pubspec.yaml.tmp src/pubspec.yaml; \
+	git add CHANGELOG.md src/pubspec.yaml; \
+	git commit -q -m "Release v$$NEW"; \
+	git tag -a "v$$NEW" -m "Roll Hippo $$NEW"; \
+	echo "Pushing $(MAIN_BRANCH) and v$${NEW}…"; \
+	if ! git push -q --atomic origin "$(MAIN_BRANCH)" "v$$NEW"; then \
+		echo ""; \
+		echo "The push failed. The commit and tag are local:"; \
+		echo "  retry:  git push --atomic origin $(MAIN_BRANCH) v$$NEW"; \
+		echo "  undo:   git tag -d v$$NEW && git reset --hard HEAD~1"; \
+		exit 1; \
+	fi; \
+	echo "  → v$$NEW ($$NEXT) is tagged; hippoherd.com lists it on its next deploy."
 
 ipa:  ## Build the signed App Store archive
 	@# --release, unlike `ios`: this one *is* the shipping build, so the
